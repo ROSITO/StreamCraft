@@ -57,7 +57,9 @@ codesign --force --deep -s - "$APP" 2>/dev/null || true
 
 # The app must find its own FFmpeg (Contents/Helpers) with no Homebrew/PATH copy:
 # this check runs the binary *inside* the bundle, unlike the bin/ check below.
-env -i HOME="$DEST" PATH=/usr/bin:/bin "$APP/Contents/MacOS/streamcraft" doctor --json | grep -q 'source=bundled' \
+# Capture first: `grep -q` quits early and would SIGPIPE doctor under pipefail.
+DOCTOR=$(env -i HOME="$DEST" PATH=/usr/bin:/bin "$APP/Contents/MacOS/streamcraft" doctor --json)
+grep -q 'source=bundled' <<<"$DOCTOR" \
   || { echo "error: StreamCraft.app does not resolve its bundled ffmpeg" >&2; exit 1; }
 
 mkdir -p "$DEST/bin" "$DEST/Helpers"

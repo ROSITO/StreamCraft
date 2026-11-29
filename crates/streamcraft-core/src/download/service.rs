@@ -443,12 +443,7 @@ impl DownloadService {
 
         let entry = HistoryEntry {
             id: job_id,
-            title: job
-                .export_metadata
-                .as_ref()
-                .map(|m| m.title.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| job.media.display_title()),
+            title: job.title(),
             source_url: job.media.source_url.to_string(),
             output_path: out_path.display().to_string(),
             completed_at: Utc::now(),

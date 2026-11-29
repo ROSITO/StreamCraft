@@ -51,7 +51,7 @@ ditto "$APP" "$DEST"
 xattr -cr "$DEST" 2>/dev/null || true
 
 # Vérification : FFmpeg embarqué (Contents/Helpers), sinon installation vérifiée (SHA-256).
-if "$DEST/Contents/MacOS/streamcraft" doctor --json 2>/dev/null | grep -q '"type":"log"'; then
+if DOCTOR=$("$DEST/Contents/MacOS/streamcraft" doctor --json 2>/dev/null) && grep -q '"type":"log"' <<<"$DOCTOR"; then
   echo "→ FFmpeg : OK"
 else
   echo "→ FFmpeg absent de cette release : installation…"

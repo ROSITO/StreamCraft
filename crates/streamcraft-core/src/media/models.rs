@@ -259,3 +259,14 @@ pub struct DownloadJob {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+
+impl DownloadJob {
+    /// Title typed in the download sheet, else the media's fallback title.
+    pub fn title(&self) -> String {
+        self.export_metadata
+            .as_ref()
+            .map(|m| m.title.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| self.media.display_title())
+    }
+}

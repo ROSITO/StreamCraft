@@ -504,7 +504,7 @@ impl StreamCraftApp {
                         let done = matches!(j.state, DownloadState::Completed | DownloadState::Failed);
                         let was_running = self.jobs_cache.iter().any(|o| o.id == j.id && o.state != j.state);
                         if done && was_running {
-                            self.notify_queue.push((j.media.suggested_title.clone().unwrap_or_else(|| "video".into()), j.state == DownloadState::Completed));
+                            self.notify_queue.push((j.title(), j.state == DownloadState::Completed));
                         }
                     }
                     self.jobs_cache = jobs;

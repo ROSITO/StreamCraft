@@ -35,7 +35,9 @@ cp "$FF/ffmpeg$EXE" "$FF/ffprobe$EXE" "$DEST/Helpers/"
 cp "$ROOT/resources/FFMPEG-NOTICE.txt" "$ROOT/LICENSE" "$DEST/"
 
 # The packaged CLI must find the bundled FFmpeg on its own (no PATH fallback).
-env -i HOME="$OUT" PATH=/usr/bin:/bin "$DEST/streamcraft$EXE" doctor --json | grep -q 'source=bundled' \
+# Capture first: `grep -q` quits early and would SIGPIPE doctor under pipefail.
+DOCTOR=$(env -i HOME="$OUT" PATH=/usr/bin:/bin "$DEST/streamcraft$EXE" doctor --json)
+grep -q 'source=bundled' <<<"$DOCTOR" \
   || { echo "error: packaged CLI does not resolve bundled ffmpeg" >&2; exit 1; }
 
 cd "$OUT"
