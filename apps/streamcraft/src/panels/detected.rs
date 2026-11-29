@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::time::Instant;
+
 use egui::RichText;
 use streamcraft_core::media::models::DetectedMedia;
 
@@ -10,7 +13,15 @@ pub enum DetectedAction {
     Clear,
 }
 
-pub fn show(ui: &mut egui::Ui, detected: &[DetectedMedia]) -> DetectedAction {
+/// Slide-in length for a new card, then how long its accent border fades.
+const SLIDE_S: f32 = 0.25;
+const GLOW_S: f32 = 1.5;
+
+pub fn show(
+    ui: &mut egui::Ui,
+    detected: &[DetectedMedia],
+    appeared: &HashMap<String, Instant>,
+) -> DetectedAction {
     let mut action = DetectedAction::None;
     ui.painter().rect_filled(ui.max_rect(), 0.0, PANEL);
     ui.add_space(12.0);
@@ -43,12 +54,26 @@ pub fn show(ui: &mut egui::Ui, detected: &[DetectedMedia]) -> DetectedAction {
             }
             for (i, m) in detected.iter().enumerate() {
                 ui.add_space(8.0);
+                // Age of the card drives a short slide + fade, then an accent border that
+                // fades out, so a new stream (or a Rescan result) is noticed.
+                let age = appeared
+                    .get(m.source_url.as_str())
+                    .map_or(f32::MAX, |t| t.elapsed().as_secs_f32());
+                let slide = ease_out((age / SLIDE_S).min(1.0));
+                let glow = 1.0 - (age / GLOW_S).min(1.0);
+                if glow > 0.0 {
+                    ui.ctx().request_repaint();
+                }
+                let border = lerp_color(BORDER, ACCENT, glow);
+                let shift = ((1.0 - slide) * 28.0) as i8;
+                ui.scope(|ui| {
+                ui.multiply_opacity(slide);
                 egui::Frame::new()
                     .fill(crate::theme::ELEVATED)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .stroke(egui::Stroke::new(1.0 + glow, border))
                     .corner_radius(10.0)
                     .inner_margin(12.0)
-                    .outer_margin(egui::Margin::symmetric(12, 0))
+                    .outer_margin(egui::Margin { left: 12 + shift, right: 12 - shift, top: 0, bottom: 0 })
                     .show(ui, |ui| {
                         // Every card spans the panel; long text is cut, not widening it.
                         ui.set_width(ui.available_width());
@@ -88,7 +113,17 @@ pub fn show(ui: &mut egui::Ui, detected: &[DetectedMedia]) -> DetectedAction {
                             action = DetectedAction::OpenDownload(i);
                         }
                     });
+                });
             }
         });
     action
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    egui::Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }

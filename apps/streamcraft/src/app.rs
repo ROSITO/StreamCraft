@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -52,6 +53,12 @@ pub struct StreamCraftApp {
     url_input: String,
     prefs: AppPreferences,
     detected: Vec<DetectedMedia>,
+    /// When each Detected card first appeared (slide-in animation, Rescan count).
+    detected_at: HashMap<String, Instant>,
+    /// Rescan clicked at this instant; result shown once the page had time to answer.
+    rescan_started: Option<Instant>,
+    /// Result shown in the Rescan button for a moment: (until, label, color).
+    rescan_flash: Option<(Instant, String, egui::Color32)>,
     seen_urls: HashSet<String>,
     auto_enqueued: HashSet<String>,
     queue: Arc<DownloadQueue>,
@@ -134,6 +141,9 @@ impl StreamCraftApp {
             url_input: start_url.clone().unwrap_or_default(),
             prefs,
             detected: Vec::new(),
+            detected_at: HashMap::new(),
+            rescan_started: None,
+            rescan_flash: None,
             seen_urls: HashSet::new(),
             auto_enqueued: HashSet::new(),
             // Jobs saved by a previous run come back Paused.
@@ -473,6 +483,7 @@ impl StreamCraftApp {
                         && media.segment_count == Some(0);
                     let key = media.source_url.as_str().to_string();
                     self.detected.insert(0, media.clone());
+                    self.detected_at.insert(key.clone(), Instant::now());
                     self.status_line = if locked {
                         format!(
                             "Detected HLS master (waiting player unlock) — {}",
@@ -916,9 +927,10 @@ impl eframe::App for StreamCraftApp {
                 .default_size(320.0)
                 .size_range(260.0..=420.0)
                 .show(ui, |ui| {
-                    match detected::show(ui, &self.detected) {
+                    match detected::show(ui, &self.detected, &self.detected_at) {
                         detected::DetectedAction::Clear => {
                             self.detected.clear();
+                            self.detected_at.clear();
                             self.seen_urls.clear();
                         }
                         detected::DetectedAction::OpenDownload(i) => {
@@ -1138,13 +1150,9 @@ fn browse_with_webview(ui: &mut egui::Ui, app: &mut StreamCraftApp) -> egui::Rec
                 // Chevrons drawn too: no arrow glyphs in the bundled fonts either.
                 for (tip, back) in [("Back (Alt+←)", true), ("Forward (Alt+→)", false)] {
                     let enabled = app.browser.is_some();
-                    let b = ui.add_enabled(
-                        enabled,
-                        egui::Button::new("")
-                            .fill(theme::ELEVATED)
-                            .corner_radius(egui::CornerRadius::same(8))
-                            .min_size(egui::vec2(32.0, 36.0)),
-                    );
+                    let b = ui
+                        .add_enabled_ui(enabled, |ui| theme::icon_button(ui, egui::vec2(32.0, 36.0)))
+                        .inner;
                     let c = b.rect.center();
                     let dx = if back { 3.0 } else { -3.0 };
                     ui.painter().add(egui::Shape::line(
@@ -1155,56 +1163,38 @@ fn browse_with_webview(ui: &mut egui::Ui, app: &mut StreamCraftApp) -> egui::Rec
                         app.history_step(back);
                     }
                 }
-                let field_w = (ui.available_width() - 360.0).max(160.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut app.url_input)
-                        .desired_width(field_w)
-                        .hint_text("https://… page or stream URL")
-                        .margin(egui::Margin::symmetric(12, 8)),
-                );
-                let page = app.current_page_url();
-                let starred = !page.is_empty() && app.bookmarks.is_bookmarked(&page);
-                // Drawn, not a glyph: the bundled fonts have no ★/☆ (showed as ▯).
-                let star = ui.add(
-                    egui::Button::new("")
-                        .fill(theme::ELEVATED)
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .min_size(egui::vec2(36.0, 36.0)),
-                );
-                paint_star(ui.painter(), star.rect.center(), 8.0, starred);
-                if star
-                    .on_hover_text(if starred {
+                // Right to left: the buttons keep a fixed gap to the Detected panel and the
+                // URL field takes what is left (it used to overflow under the panel).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(16.0);
+                    rescan_button(ui, app);
+                    let go = theme::primary_button(ui, "Go")
+                        .on_hover_text("Open the page, or detect a .m3u8 / .mpd / .mp4 stream URL");
+                    let page = app.current_page_url();
+                    let starred = !page.is_empty() && app.bookmarks.is_bookmarked(&page);
+                    // Drawn, not a glyph: the bundled fonts have no ★/☆ (showed as ▯).
+                    let star = theme::icon_button(ui, egui::vec2(36.0, 36.0));
+                    paint_star(ui.painter(), star.rect.center(), 8.0, starred);
+                    let star = star.on_hover_text(if starred {
                         "Remove from favorites"
                     } else {
                         "Add to favorites"
-                    })
-                    .clicked()
-                {
-                    app.toggle_current_bookmark();
-                }
-                if theme::primary_button(ui, "Go").clicked()
-                    || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    app.navigate();
-                }
-                if theme::ghost_button(ui, "Rescan").clicked() {
-                    if let Some(b) = &app.browser {
-                        match b.rescan() {
-                            Ok(()) => app.status_line = "Rescanning page…".into(),
-                            Err(e) => app.status_line = format!("Rescan failed: {e}"),
-                        }
+                    });
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut app.url_input)
+                            .desired_width(ui.available_width().max(160.0))
+                            .hint_text("https://… page or stream URL")
+                            .margin(egui::Margin::symmetric(12, 8)),
+                    );
+                    if star.clicked() {
+                        app.toggle_current_bookmark();
                     }
-                }
-                // ASCII label — egui default fonts lack "↓" (shows as □).
-                if theme::ghost_button(ui, "Detect")
-                    .on_hover_text("Treat the URL bar as a direct .m3u8 / .mpd / .mp4 stream")
-                    .clicked()
-                {
-                    app.enqueue_media_url();
-                }
-                if theme::ghost_button(ui, "Annuaire").clicked() {
-                    app.tab = NavTab::Favorites;
-                }
+                    if go.clicked()
+                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        app.navigate();
+                    }
+                });
             });
         });
 
@@ -1223,6 +1213,85 @@ fn browse_with_webview(ui: &mut egui::Ui, app: &mut StreamCraftApp) -> egui::Rec
         ui.painter().galley(pos, galley, MUTED);
     }
     rect
+}
+
+/// Rescan with visible feedback: a spinner while the page re-reports its media, then
+/// the result ("2 new" / "Nothing new") in the button itself for a moment.
+fn rescan_button(ui: &mut egui::Ui, app: &mut StreamCraftApp) {
+    const SCAN: Duration = Duration::from_millis(1500);
+    const SHOW: Duration = Duration::from_millis(2500);
+    let now = Instant::now();
+    let scanning = app.rescan_started.is_some_and(|t0| now - t0 < SCAN);
+    if let Some(t0) = app.rescan_started.filter(|_| !scanning) {
+        let n = app.detected_at.values().filter(|t| **t >= t0).count();
+        let (label, color, status) = if n > 0 {
+            (
+                format!("{n} new"),
+                theme::OK,
+                format!("Rescan found {n} new stream(s) — see Detected"),
+            )
+        } else {
+            (
+                "Nothing new".to_string(),
+                MUTED,
+                "Rescan: no new stream. Start the video, then Rescan again.".to_string(),
+            )
+        };
+        app.rescan_flash = Some((now + SHOW, label, color));
+        app.status_line = status;
+        app.rescan_started = None;
+    }
+    if app
+        .rescan_flash
+        .as_ref()
+        .is_some_and(|(until, ..)| now >= *until)
+    {
+        app.rescan_flash = None;
+    }
+    let (label, color) = match (&app.rescan_flash, scanning) {
+        (_, true) => ("Scanning…".to_string(), theme::TEXT),
+        (Some((_, l, c)), false) => (l.clone(), *c),
+        (None, false) => ("Rescan".to_string(), MUTED),
+    };
+    // Fixed width: the label changes, the toolbar must not jump.
+    let resp = ui.add_enabled(
+        app.browser.is_some(),
+        egui::Button::new(RichText::new(&label).color(color)).min_size(egui::vec2(124.0, 36.0)),
+    );
+    let resp = theme::feedback(resp);
+    if scanning {
+        let r = egui::Rect::from_center_size(
+            resp.rect.left_center() + egui::vec2(18.0, 0.0),
+            egui::vec2(14.0, 14.0),
+        );
+        egui::Spinner::new()
+            .size(14.0)
+            .color(theme::ACCENT)
+            .paint_at(ui, r);
+        ui.ctx().request_repaint();
+    } else if let Some((until, ..)) = &app.rescan_flash {
+        ui.ctx()
+            .request_repaint_after(until.saturating_duration_since(now));
+    }
+    if resp
+        .on_hover_text("Ask the page to report its video streams again")
+        .clicked()
+        && !scanning
+    {
+        if let Some(b) = &app.browser {
+            match b.rescan() {
+                Ok(()) => {
+                    app.rescan_started = Some(now);
+                    app.rescan_flash = None;
+                    app.status_line = "Rescanning page…".into();
+                }
+                Err(e) => {
+                    app.rescan_flash = Some((now + SHOW, "Failed".into(), theme::BAD));
+                    app.status_line = format!("Rescan failed: {e}");
+                }
+            }
+        }
+    }
 }
 
 const COLOR32_HOLE: egui::Color32 = egui::Color32::from_rgb(0x0a, 0x0a, 0x0c);

@@ -87,7 +87,8 @@ fn begin_add(state: &mut BookmarksUi) {
     state.adding = true;
     state.add_title.clear();
     state.add_url.clear();
-    state.as_hub = true;
+    // Keep the URL as typed; "Save as hub" (origin only) is opt-in.
+    state.as_hub = false;
     state.error = None;
 }
 

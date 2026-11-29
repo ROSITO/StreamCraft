@@ -43,6 +43,12 @@ pub fn install(ctx: &egui::Context) {
     visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x28, 0x2c, 0x38);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    // Buttons take their look from these states (no explicit fill), so hover and press
+    // are visible: accent ring on hover, accent fill while pressed.
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    visuals.widgets.active.weak_bg_fill = ACCENT_DIM;
     visuals.widgets.active.bg_fill = ACCENT_DIM;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
@@ -66,20 +72,48 @@ pub fn install(ctx: &egui::Context) {
 }
 
 pub fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
+    let resp = ui.add(
         egui::Button::new(egui::RichText::new(label).color(TEXT).strong())
             .fill(ACCENT)
             .corner_radius(CornerRadius::same(8))
             .min_size(egui::vec2(0.0, 36.0)),
-    )
+    );
+    // The explicit accent fill hides the hover/press states: draw them on top.
+    if resp.enabled() {
+        let tint = if resp.is_pointer_button_down_on() {
+            Some(Color32::from_black_alpha(60))
+        } else if resp.hovered() {
+            Some(Color32::from_white_alpha(22))
+        } else {
+            None
+        };
+        if let Some(c) = tint {
+            ui.painter().rect_filled(resp.rect, CornerRadius::same(8), c);
+        }
+    }
+    feedback(resp)
 }
 
 pub fn ghost_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
+    let resp = ui.add(
         egui::Button::new(egui::RichText::new(label).color(MUTED))
-            .fill(ELEVATED)
-            .stroke(Stroke::new(1.0, BORDER))
             .corner_radius(CornerRadius::same(8))
             .min_size(egui::vec2(0.0, 36.0)),
-    )
+    );
+    feedback(resp)
+}
+
+/// Empty square button for a painter-drawn icon (star, chevrons).
+pub fn icon_button(ui: &mut egui::Ui, size: egui::Vec2) -> egui::Response {
+    let resp = ui.add(egui::Button::new("").corner_radius(CornerRadius::same(8)).min_size(size));
+    feedback(resp)
+}
+
+/// Hand cursor on anything clickable, so buttons don't read as static labels.
+pub fn feedback(resp: egui::Response) -> egui::Response {
+    if resp.enabled() {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }

@@ -15,9 +15,10 @@ default-members = [
 
 [workspace.package]
 # Workspace version → streamcraft-app / CLI binaries (cargo). No secrets.
+# 0.5.1: clearer Browse bar (Rescan feedback, hover/press states, no duplicate buttons), Detected card animation, full-URL favorites, notification titles.
 # 0.5.0: queue resume after restart, pause, speed/ETA, history tab, batch input, DRM gate, plugins, via-app GUI, notifications, update banner.
 # 0.4.6: CLI progress lines, full-width Detected cards, Windows package.
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 license = "MIT"
 authors = ["StreamCraft contributors"]
