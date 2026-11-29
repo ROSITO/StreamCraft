@@ -103,9 +103,41 @@ pub fn show(
                     &mut prefs.auto_enqueue_progressive,
                     "Auto-offer progressive downloads",
                 );
-                ui.checkbox(
-                    &mut prefs.drm_gate,
-                    "Mark DRM streams (gate deferred to Phase 9)",
+            });
+
+            section(ui, "Plugins", |ui| {
+                let pm = streamcraft_core::media::plugins::global();
+                if pm.plugins.is_empty() && pm.errors.is_empty() {
+                    ui.label(RichText::new("No plugins loaded").color(MUTED).size(12.0));
+                }
+                for p in &pm.plugins {
+                    ui.label(
+                        RichText::new(format!("{} ({} rules)", p.name, p.rule_count()))
+                            .color(TEXT)
+                            .size(12.0),
+                    );
+                }
+                for (file, err) in &pm.errors {
+                    ui.label(
+                        RichText::new(format!("{file}: {err}")).color(theme::BAD).size(12.0),
+                    );
+                }
+                if theme::ghost_button(ui, "Open plugins folder").clicked() {
+                    let dir = streamcraft_core::media::plugins::plugins_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let opener = if cfg!(target_os = "macos") {
+                        "open"
+                    } else if cfg!(target_os = "windows") {
+                        "explorer"
+                    } else {
+                        "xdg-open"
+                    };
+                    let _ = std::process::Command::new(opener).arg(&dir).spawn();
+                }
+                ui.label(
+                    RichText::new("Plugins are read at startup. Restart to apply changes.")
+                        .color(MUTED)
+                        .size(11.0),
                 );
             });
 

@@ -52,6 +52,8 @@ pub struct AppPreferences {
     pub adblock: bool,
     #[serde(default = "default_true")]
     pub block_redirects: bool,
+    /// Legacy field, kept so old prefs files still deserialize. Ignored: the DRM gate is always on.
+    #[serde(default = "default_true")]
     pub drm_gate: bool,
     #[serde(default)]
     pub vpn_indicator_filter: VpnIndicatorFilter,
@@ -87,7 +89,7 @@ impl Default for AppPreferences {
             block_popups: true,
             adblock: true,
             block_redirects: true,
-            drm_gate: false,
+            drm_gate: true,
             vpn_indicator_filter: VpnIndicatorFilter::IgnoreTailscale,
             auto_enqueue_hls: false,
             auto_enqueue_dash: false,

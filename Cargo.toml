@@ -15,8 +15,9 @@ default-members = [
 
 [workspace.package]
 # Workspace version → streamcraft-app / CLI binaries (cargo). No secrets.
+# 0.5.0: queue resume after restart, pause, speed/ETA, history tab, batch input, DRM gate, plugins, via-app GUI, notifications, update banner.
 # 0.4.6: CLI progress lines, full-width Detected cards, Windows package.
-version = "0.4.6"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 authors = ["StreamCraft contributors"]
@@ -33,6 +34,7 @@ eframe = { version = "0.37", default-features = false, features = ["wgpu", "acce
 egui = { version = "0.37", features = ["default_fonts"] }
 futures = "0.3"
 regex = "1"
+toml = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "gzip", "brotli", "deflate", "rustls-tls", "stream", "socks"] }
 rfd = "0.15"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -41,6 +43,7 @@ serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "process", "sync", "time", "signal"] }
+notify-rust = "4"
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

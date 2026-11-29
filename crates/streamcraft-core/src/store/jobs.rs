@@ -1,3 +1,4 @@
+use crate::media::models::DownloadJob;
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
 use thiserror::Error;
@@ -9,6 +10,8 @@ pub enum JobStoreError {
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("job serialization: {0}")]
+    Json(String),
 }
 
 pub struct DownloadJobStore {
@@ -60,5 +63,53 @@ impl DownloadJobStore {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+}
+
+impl DownloadJobStore {
+    pub fn delete(&self, id: Uuid) -> Result<(), JobStoreError> {
+        self.conn
+            .execute("DELETE FROM jobs WHERE id = ?1", params![id.to_string()])?;
+        Ok(())
+    }
+
+    pub fn save(&self, job: &DownloadJob) -> Result<(), JobStoreError> {
+        let payload = serde_json::to_string(job).map_err(|e| JobStoreError::Json(e.to_string()))?;
+        self.upsert_json(job.id, &format!("{:?}", job.state), &payload)
+    }
+
+    /// All stored jobs, oldest first. Unreadable rows are skipped (schema drift).
+    pub fn load_all(&self) -> Result<Vec<DownloadJob>, JobStoreError> {
+        let mut jobs: Vec<DownloadJob> = self
+            .list_json()?
+            .into_iter()
+            .filter_map(|(_, _, payload)| serde_json::from_str(&payload).ok())
+            .collect();
+        jobs.sort_by_key(|j| j.created_at);
+        Ok(jobs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::download::queue::tests::job;
+
+    #[test]
+    fn round_trip_and_delete() {
+        let dir = std::env::temp_dir().join(format!("sc-jobs-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = DownloadJobStore::open(dir.join("jobs.sqlite")).unwrap();
+        let mut j = job();
+        j.progress = 0.4;
+        store.save(&j).unwrap();
+        let back = store.load_all().unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].id, j.id);
+        assert_eq!(back[0].media.source_url, j.media.source_url);
+        assert!((back[0].progress - 0.4).abs() < 1e-9);
+        store.delete(j.id).unwrap();
+        assert!(store.load_all().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

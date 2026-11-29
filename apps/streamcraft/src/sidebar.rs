@@ -13,6 +13,7 @@ pub enum NavTab {
     Browse,
     Favorites,
     Queue,
+    History,
     Settings,
 }
 
@@ -54,6 +55,10 @@ pub fn show(
             ui.add_space(4.0);
             nav_item(ui, tab, NavTab::Queue, "Queue", *expanded, |painter, rect, color| {
                 paint_queue(painter, rect, color);
+            });
+            ui.add_space(4.0);
+            nav_item(ui, tab, NavTab::History, "History", *expanded, |painter, rect, color| {
+                paint_history(painter, rect, color);
             });
             ui.add_space(4.0);
             nav_item(
@@ -290,6 +295,14 @@ fn paint_queue(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) 
             stroke,
         );
     }
+}
+
+fn paint_history(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let stroke = egui::Stroke::new(1.6, color);
+    let c = rect.center();
+    painter.circle_stroke(c, 8.0, stroke);
+    painter.line_segment([c, egui::pos2(c.x, c.y - 5.0)], stroke);
+    painter.line_segment([c, egui::pos2(c.x + 3.5, c.y + 2.0)], stroke);
 }
 
 fn paint_settings(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {

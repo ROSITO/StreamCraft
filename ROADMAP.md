@@ -214,14 +214,15 @@ Références : `PRD_OpenStream.md`, `ARCHITECTURE.md`, `MEMORY.md`, `CLAUDE.md`.
 
 **Objectif :** réintégrer la politique produit avant publication. Bloquant pour le tag / release publique.
 
-- [ ] Détection HLS `#EXT-X-KEY` → `MediaProtection.drm` + refus UI
-- [ ] Détection DASH `ContentProtection` / CENC → refus UI
-- [ ] Message utilisateur clair (pas de contournement, pas de déchiffrement)
-- [ ] Tests : fixtures « protégées » → enqueue impossible / état failed explicite
-- [ ] Vérifier qu’aucun chemin de code ne tente de déchiffrer
-- [ ] Doc utilisateur / README : périmètre « flux non DRM uniquement »
+- [x] Détection HLS `#EXT-X-KEY` / `#EXT-X-SESSION-KEY` (METHOD ≠ NONE) → `MediaProtection::Drm` + refus UI (`media/protection.rs`)
+- [x] Détection DASH `ContentProtection` / CENC / mp4protection → refus UI
+- [x] Message utilisateur clair (pas de contournement, pas de déchiffrement)
+- [x] Tests : fixtures « protégées » → refus (`media::protection::tests`)
+- [x] Vérifier qu’aucun chemin de code ne tente de déchiffrer (grep 2026-11-29 : rien)
+- [x] Doc utilisateur / README : périmètre « flux non DRM uniquement »
 
 **Done quand :** un manifeste chiffré est systématiquement refusé ; le README public l’affirme ; prêt déploiement OSS.  
+**Statut :** ✅ livré 2026-11-29
 **Source :** D001 + D007.
 
 ---
@@ -277,6 +278,7 @@ Ne pas publier en open source tant que la Phase 9 n'est pas verte.
 - [x] Prefs / history / flix / season scrape / DRM gate flag
 - [x] Pont `--via-app` TCP local (Ping + Fetch stub → scrape fallback)
 - [x] Favoris store Rust (`BookmarkStore`) ; batch UI à itérer
+- [x] 2026-11-29 : onglet Historique, saisie batch, serveur `--via-app` dans la GUI, file persistante (reprise après redémarrage), Pause, vitesse/ETA, notification de fin, bannière nouvelle version
 
 ### Phase R5 — Packaging
 - [x] CI build Tauri matrix

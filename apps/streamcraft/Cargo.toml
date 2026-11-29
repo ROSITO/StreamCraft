@@ -32,6 +32,7 @@ wry = { version = "0.53", default-features = true }
 raw-window-handle = "0.6"
 craft-ai-core.workspace = true
 open = "5"
+notify-rust.workspace = true
 
 # cargo reads this for Linux gtk dep used by linux_webview.rs (wry X11 child).
 # No secrets. User: "browser failed : the window handle kind is not supported" (CachyOS)

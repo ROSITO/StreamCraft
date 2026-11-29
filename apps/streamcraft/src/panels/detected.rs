@@ -78,7 +78,13 @@ pub fn show(ui: &mut egui::Ui, detected: &[DetectedMedia]) -> DetectedAction {
                             ui.label(RichText::new(format!("{n} segments")).color(MUTED).size(11.0));
                         }
                         ui.add_space(8.0);
-                        if theme::primary_button(ui, "Download").clicked() {
+                        if matches!(m.protection, streamcraft_core::MediaProtection::Drm { .. }) {
+                            ui.label(
+                                RichText::new(streamcraft_core::media::protection::REFUSAL_MESSAGE)
+                                    .color(theme::BAD)
+                                    .size(12.0),
+                            );
+                        } else if theme::primary_button(ui, "Download").clicked() {
                             action = DetectedAction::OpenDownload(i);
                         }
                     });

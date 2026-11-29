@@ -46,4 +46,44 @@ impl DownloadHistoryStore {
             self.entries.truncate(500);
         }
     }
+
+    pub fn remove(&mut self, id: Uuid) -> bool {
+        let n = self.entries.len();
+        self.entries.retain(|e| e.id != id);
+        self.entries.len() != n
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(title: &str) -> HistoryEntry {
+        HistoryEntry {
+            id: Uuid::new_v4(),
+            title: title.into(),
+            source_url: "https://x/a.m3u8".into(),
+            output_path: "/tmp/a.mp4".into(),
+            completed_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn remove_and_clear() {
+        let mut s = DownloadHistoryStore::default();
+        let a = entry("a");
+        let id = a.id;
+        s.push(a);
+        s.push(entry("b"));
+        assert_eq!(s.entries[0].title, "b");
+        assert!(s.remove(id));
+        assert!(!s.remove(id));
+        assert_eq!(s.entries.len(), 1);
+        s.clear();
+        assert!(s.entries.is_empty());
+    }
 }

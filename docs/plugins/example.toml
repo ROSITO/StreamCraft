@@ -1,0 +1,20 @@
+# StreamCraft declarative plugin (api_version = 1). Drop in <data_dir>/StreamCraft/plugins/.
+name = "example-media-hints"
+api_version = 1
+
+# A URL the built-in heuristics miss: treat it as HLS.
+[[rules]]
+match = "substring"
+pattern = "/__streamcraft_media__/"
+kind = "hls"
+
+# Regex rule: tokenised DASH manifests without a .mpd extension.
+[[rules]]
+match = "regex"
+pattern = '^https://cdn\.example\.org/dash/[0-9a-f]+/manifest$'
+kind = "dash"
+
+# Ignore noise that looks like media.
+[[rules]]
+pattern = "/ads/preroll"
+kind = "ignore"

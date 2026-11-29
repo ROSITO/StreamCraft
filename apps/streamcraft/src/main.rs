@@ -5,6 +5,7 @@ mod app;
 mod brand;
 mod browser;
 mod detect;
+mod extras;
 #[cfg(any(
     target_os = "linux",
     target_os = "dragonfly",

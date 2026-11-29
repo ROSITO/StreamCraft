@@ -5,4 +5,6 @@ pub mod export_naming;
 pub mod heuristics;
 pub mod hls;
 pub mod models;
+pub mod plugins;
+pub mod protection;
 pub mod page_title;

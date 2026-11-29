@@ -9,6 +9,7 @@ use streamcraft_core::media::models::{
     DetectedMedia, ManifestKind, MediaClassification, MediaProtection, MediaVariant,
     NetworkMediaCandidate, Resolution,
 };
+use streamcraft_core::media::protection;
 use url::Url;
 
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
@@ -180,17 +181,10 @@ pub async fn resolve_hls(
         .await
         .map_err(|e| e.to_string())?;
 
-    if drm_gate && text.contains("#EXT-X-KEY") {
-        let playlist = HLSParser::parse(&text, &candidate.url).map_err(|e| e.to_string())?;
-        let mut media = MediaDetector::make_hls(candidate, &playlist, title);
-        media.protection = MediaProtection::Drm {
-            reason: "#EXT-X-KEY".into(),
-        };
-        return Ok(media);
-    }
-
+    let _ = drm_gate; // ignored: the DRM gate is always on
     let playlist = HLSParser::parse(&text, &candidate.url).map_err(|e| e.to_string())?;
     let mut media = MediaDetector::make_hls(candidate, &playlist, title);
+    media.protection = protection::hls_protection(&text);
     if matches!(playlist.kind, HLSPlaylistKind::Master) {
         if let Some(best) = media.preferred_variant().cloned() {
             let referer = candidate
@@ -207,6 +201,9 @@ pub async fn resolve_hls(
             {
                 if resp.status().is_success() {
                     if let Ok(body) = resp.text().await {
+                        if let MediaProtection::Drm { reason } = protection::hls_protection(&body) {
+                            media.protection = MediaProtection::Drm { reason };
+                        }
                         if let Ok(media_pl) = HLSParser::parse(&body, &best.playlist_url) {
                             if let Some(m) = media_pl.media.as_ref() {
                                 media.segment_count = Some(m.segments.len());
@@ -260,11 +257,8 @@ pub async fn resolve_dash(
         })
         .collect();
 
-    let drm = if drm_gate && manifest.has_content_protection {
-        Some("ContentProtection".into())
-    } else {
-        None
-    };
+    let _ = drm_gate; // ignored: the DRM gate is always on
+    let drm = protection::drm_reason(&protection::dash_protection(&text)).map(str::to_string);
     Ok(MediaDetector::make_dash(
         candidate,
         variants,

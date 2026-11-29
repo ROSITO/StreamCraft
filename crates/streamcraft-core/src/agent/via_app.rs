@@ -63,37 +63,70 @@ pub async fn request(req: ViaAppRequest) -> Result<ViaAppResponse, ViaAppError> 
     Ok(serde_json::from_str(&resp_line)?)
 }
 
-/// GUI host: accept connections and answer Ping; Fetch is handled by callback returning HTML.
-pub async fn serve_ping_only() -> Result<(), ViaAppError> {
-    let addr = default_addr();
-    let listener = TcpListener::bind(&addr).await?;
+/// GUI host: bind `addr` and answer requests with `handler` (one JSON line in, one out).
+pub async fn serve<F, Fut>(addr: &str, handler: F) -> Result<(), ViaAppError>
+where
+    F: Fn(ViaAppRequest) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ViaAppResponse> + Send + 'static,
+{
+    let listener = TcpListener::bind(addr).await?;
     tracing::info!(%addr, "via-app listening");
+    serve_listener(listener, handler).await
+}
+
+pub async fn serve_listener<F, Fut>(listener: TcpListener, handler: F) -> Result<(), ViaAppError>
+where
+    F: Fn(ViaAppRequest) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ViaAppResponse> + Send + 'static,
+{
+    let handler = std::sync::Arc::new(handler);
     loop {
         let (socket, _) = listener.accept().await?;
+        let handler = handler.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_conn(socket).await {
+            if let Err(e) = handle_conn(socket, handler).await {
                 tracing::warn!(error = %e, "via-app connection error");
             }
         });
     }
 }
 
-async fn handle_conn(stream: TcpStream) -> Result<(), ViaAppError> {
+async fn handle_conn<F, Fut>(stream: TcpStream, handler: std::sync::Arc<F>) -> Result<(), ViaAppError>
+where
+    F: Fn(ViaAppRequest) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ViaAppResponse> + Send + 'static,
+{
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
     while let Some(line) = lines.next_line().await? {
-        let req: ViaAppRequest = serde_json::from_str(&line)?;
-        let resp = match req {
-            ViaAppRequest::Ping => ViaAppResponse::Pong,
-            ViaAppRequest::Open { url } => ViaAppResponse::Opened { url },
-            ViaAppRequest::Fetch { url } => ViaAppResponse::Error {
-                message: format!(
-                    "Fetch via GUI WebView not wired for {url}; use scrape CLI or open the page in-app"
-                ),
-            },
+        let resp = match serde_json::from_str::<ViaAppRequest>(&line) {
+            Ok(req) => handler(req).await,
+            Err(e) => ViaAppResponse::Error { message: format!("bad request: {e}") },
         };
         let out = serde_json::to_string(&resp)? + "\n";
         writer.write_all(out.as_bytes()).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ping_over_tcp() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve_listener(listener, |req| async move {
+            match req {
+                ViaAppRequest::Ping => ViaAppResponse::Pong,
+                _ => ViaAppResponse::Error { message: "no".into() },
+            }
+        }));
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"{\"cmd\":\"ping\"}\n").await.unwrap();
+        let mut lines = BufReader::new(s).lines();
+        let line = lines.next_line().await.unwrap().unwrap();
+        assert!(matches!(serde_json::from_str(&line).unwrap(), ViaAppResponse::Pong));
+    }
 }

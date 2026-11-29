@@ -149,6 +149,9 @@ impl DownloadService {
             cookie_header: credentials.cookie_header,
             referer,
             assemble_only: false,
+            bytes_done: 0,
+            speed_bps: 0.0,
+            eta_secs: None,
             created_at: now,
             updated_at: now,
         };
@@ -161,7 +164,7 @@ impl DownloadService {
         let result = self.run_job_inner(job_id).await;
         if let Err(e) = &result
             && let Some(job) = self.queue.get(job_id).await
-            && !matches!(job.state, DownloadState::Cancelled | DownloadState::Failed)
+            && !matches!(job.state, DownloadState::Cancelled | DownloadState::Paused | DownloadState::Failed)
         {
             self.queue
                 .update_state(job_id, DownloadState::Failed, None, Some(e.clone()))
@@ -277,6 +280,7 @@ impl DownloadService {
 
             let queue = self.queue.clone();
             let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let failed = std::sync::Arc::new(tokio::sync::Mutex::new(None::<(usize, String)>));
 
             let downloads = stream::iter(plan.units.iter().cloned())
@@ -287,6 +291,7 @@ impl DownloadService {
                     let cookie = cookie_c.clone();
                     let queue = queue.clone();
                     let done = done.clone();
+                    let bytes = bytes.clone();
                     let failed = failed.clone();
                     let source = source.clone();
                     async move {
@@ -302,6 +307,7 @@ impl DownloadService {
                             cookie.as_deref(),
                             &source,
                             attempts,
+                            &bytes,
                         )
                         .await;
                         if let Err(e) = r {
@@ -326,7 +332,15 @@ impl DownloadService {
             // overwritten on resume, completed segments are kept.
             tokio::select! {
                 _ = downloads => {}
-                _ = self.queue.cancelled(job_id) => return Err("cancelled".into()),
+                _ = self.queue.stopped(job_id) => return Err(stop_reason(&self.queue, job_id).await),
+                _ = async {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        self.queue
+                            .record_bytes(job_id, bytes.load(std::sync::atomic::Ordering::Relaxed))
+                            .await;
+                    }
+                } => {}
             }
 
             if let Some((idx, e)) = failed.lock().await.clone() {
@@ -337,8 +351,8 @@ impl DownloadService {
             }
         }
 
-        if self.queue.is_cancelled(job_id).await {
-            return Err("cancelled".into());
+        if self.queue.is_stopped(job_id).await {
+            return Err(stop_reason(&self.queue, job_id).await);
         }
 
         self.queue
@@ -429,7 +443,12 @@ impl DownloadService {
 
         let entry = HistoryEntry {
             id: job_id,
-            title: job.media.display_title(),
+            title: job
+                .export_metadata
+                .as_ref()
+                .map(|m| m.title.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| job.media.display_title()),
             source_url: job.media.source_url.to_string(),
             output_path: out_path.display().to_string(),
             completed_at: Utc::now(),
@@ -531,10 +550,11 @@ async fn download_unit_with_retry(
     cookie: Option<&str>,
     source: &Url,
     attempts: u32,
+    bytes: &std::sync::atomic::AtomicU64,
 ) -> Result<(), DownloadError> {
     let mut i = 0;
     loop {
-        match download_unit(client, unit, dest, referer, cookie, source).await {
+        match download_unit(client, unit, dest, referer, cookie, source, bytes).await {
             Ok(()) => return Ok(()),
             Err(e) if e.is_transient() && i + 1 < attempts => {
                 let wait = 1u64 << i.min(4);
@@ -554,6 +574,7 @@ async fn download_unit(
     referer: &str,
     cookie: Option<&str>,
     source: &Url,
+    bytes: &std::sync::atomic::AtomicU64,
 ) -> Result<(), DownloadError> {
     // Only complete files ever exist under `dest` (written to `.part`, then renamed).
     if let Ok(meta) = tokio::fs::metadata(dest).await {
@@ -583,11 +604,19 @@ async fn download_unit(
     let mut file = tokio::fs::File::create(&part).await?;
     while let Some(chunk) = resp.chunk().await? {
         file.write_all(&chunk).await?;
+        bytes.fetch_add(chunk.len() as u64, std::sync::atomic::Ordering::Relaxed);
     }
     file.flush().await?;
     drop(file);
     tokio::fs::rename(&part, dest).await?;
     Ok(())
+}
+
+async fn stop_reason(queue: &DownloadQueue, id: Uuid) -> String {
+    match queue.get(id).await.map(|j| j.state) {
+        Some(DownloadState::Paused) => "paused".into(),
+        _ => "cancelled".into(),
+    }
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -746,6 +775,43 @@ mod tests {
         assert!(q.is_cancelled(id).await);
         assert!(q.resume(id).await);
         assert_eq!(q.get(id).await.unwrap().state, DownloadState::Queued);
+    }
+
+    #[tokio::test]
+    async fn pause_interrupts_then_resume_requeues() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\nxx")
+                .await;
+            tokio::time::sleep(Duration::from_secs(120)).await;
+        });
+        let svc = Arc::new(test_service());
+        let url = Url::parse(&format!("http://{addr}/movie.mp4")).unwrap();
+        let id = svc
+            .enqueue_media(test_media(url, ManifestKind::Progressive), None, None, None, None, JobCredentials::default())
+            .await
+            .unwrap();
+        svc.queue.claim_next().await;
+        let run = tokio::spawn({
+            let svc = svc.clone();
+            async move { svc.run_job(id).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(svc.queue.pause(id).await);
+        let r = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("pause did not stop the download")
+            .unwrap();
+        assert_eq!(r, Err("paused".into()));
+        assert_eq!(svc.queue.get(id).await.unwrap().state, DownloadState::Paused);
+        assert!(svc.queue.resume(id).await);
+        assert_eq!(svc.queue.get(id).await.unwrap().state, DownloadState::Queued);
     }
 
     /// Cancel must abort a stalled transfer (here the read timeout is 60 s).

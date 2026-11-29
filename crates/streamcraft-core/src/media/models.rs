@@ -40,6 +40,7 @@ pub enum MediaTrackKind {
 pub enum DownloadState {
     Queued,
     Downloading,
+    Paused,
     Assembling,
     Completed,
     Failed,
@@ -198,6 +199,8 @@ impl DetectedMedia {
             self.source_url
                 .path_segments()
                 .and_then(|mut s| s.next_back())
+                .and_then(|name| std::path::Path::new(name).file_stem()?.to_str())
+                .filter(|stem| !stem.is_empty())
                 .unwrap_or("video")
                 .to_string()
         })
@@ -244,6 +247,15 @@ pub struct DownloadJob {
     /// When true, skip segment download and remux existing `.parts/{id}`.
     #[serde(default)]
     pub assemble_only: bool,
+    /// Bytes fetched in the current run (live, not a total across restarts).
+    #[serde(default)]
+    pub bytes_done: u64,
+    /// Smoothed download speed in bytes/s (0 when idle).
+    #[serde(default)]
+    pub speed_bps: f64,
+    /// Estimated seconds left; `None` when unknowable.
+    #[serde(default)]
+    pub eta_secs: Option<u64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

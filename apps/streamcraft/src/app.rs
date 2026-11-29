@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use egui::{RichText, Sense};
 use streamcraft_core::download::queue::DownloadQueue;
+use streamcraft_core::store::jobs::DownloadJobStore;
 use streamcraft_core::download::service::{DownloadService, JobCredentials};
 use streamcraft_core::media::cdn_gate::{
     needs_player_unlock, pick_capture, same_stream_family,
@@ -18,8 +19,10 @@ use uuid::Uuid;
 
 use crate::brand;
 use crate::browser::{BrowserMessage, EmbeddedBrowser};
+use crate::extras::{self, ViaCall};
 use crate::detect::{self, IngestInput};
-use crate::panels::{bookmarks, detected, download_sheet, queue, settings, sync_sheet};
+use crate::panels::{batch_sheet, bookmarks, detected, download_sheet, history, queue, settings, sync_sheet};
+use streamcraft_core::store::history::DownloadHistoryStore;
 use crate::panels::bookmarks::BookmarksUi;
 use crate::panels::download_sheet::DownloadSheet;
 use crate::roles;
@@ -79,6 +82,15 @@ pub struct StreamCraftApp {
     bookmarks_ui: BookmarksUi,
     /// Previous nav tab — reload favorites from disk when entering Favorites.
     prev_tab: NavTab,
+    // extras: via-app bridge, update banner, completion notifications
+    via_rx: std::sync::mpsc::Receiver<ViaCall>,
+    via_fetch: Option<(tokio::sync::oneshot::Sender<streamcraft_core::agent::via_app::ViaAppResponse>, Option<std::time::Instant>)>,
+    update_rx: std::sync::mpsc::Receiver<(String, String)>,
+    update: Option<(String, String)>,
+    notify_queue: Vec<(String, bool)>,
+    history: DownloadHistoryStore,
+    history_ui: history::HistoryUi,
+    batch: Option<batch_sheet::BatchSheet>,
 }
 
 impl StreamCraftApp {
@@ -106,6 +118,15 @@ impl StreamCraftApp {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        let (vtx, via_rx) = std::sync::mpsc::channel();
+        let (utx, update_rx) = std::sync::mpsc::channel();
+        rt.spawn(extras::run_via_app_server(vtx, cc.egui_ctx.clone()));
+        rt.spawn(async move {
+            if let Some(u) = extras::check_update().await {
+                let _ = utx.send(u);
+            }
+        });
+
         Self {
             tab: NavTab::Browse,
             sidebar_expanded: true,
@@ -115,7 +136,14 @@ impl StreamCraftApp {
             detected: Vec::new(),
             seen_urls: HashSet::new(),
             auto_enqueued: HashSet::new(),
-            queue: DownloadQueue::new(),
+            // Jobs saved by a previous run come back Paused.
+            queue: match DownloadJobStore::open_default() {
+                Ok(store) => DownloadQueue::with_store(store),
+                Err(e) => {
+                    tracing::warn!(error = %e, "job store unavailable: queue won't survive restarts");
+                    DownloadQueue::new()
+                }
+            },
             active_workers: Arc::new(AtomicUsize::new(0)),
             jobs_cache: Vec::new(),
             status_line: if ffmpeg_ok {
@@ -144,6 +172,14 @@ impl StreamCraftApp {
             bookmarks: BookmarkStore::load(),
             bookmarks_ui: BookmarksUi::default(),
             prev_tab: NavTab::Browse,
+            via_rx,
+            via_fetch: None,
+            update_rx,
+            update: None,
+            notify_queue: Vec::new(),
+            history: DownloadHistoryStore::load(),
+            history_ui: history::HistoryUi::default(),
+            batch: None,
         }
     }
 
@@ -398,6 +434,11 @@ impl StreamCraftApp {
                     self.spawn_ingest(url, mime, source, page);
                 }
                 BrowserMessage::Error(e) => self.status_line = e,
+                BrowserMessage::Loaded => {
+                    if let Some((_, loaded)) = &mut self.via_fetch {
+                        loaded.get_or_insert_with(std::time::Instant::now);
+                    }
+                }
             }
         }
     }
@@ -459,6 +500,13 @@ impl StreamCraftApp {
                 }
                 AppEvent::Status(s) => self.status_line = s,
                 AppEvent::Jobs(jobs) => {
+                    for j in &jobs {
+                        let done = matches!(j.state, DownloadState::Completed | DownloadState::Failed);
+                        let was_running = self.jobs_cache.iter().any(|o| o.id == j.id && o.state != j.state);
+                        if done && was_running {
+                            self.notify_queue.push((j.media.suggested_title.clone().unwrap_or_else(|| "video".into()), j.state == DownloadState::Completed));
+                        }
+                    }
                     self.jobs_cache = jobs;
                     // Self-heals a job enqueued while every worker was exiting.
                     if self.jobs_cache.iter().any(|j| j.state == DownloadState::Queued) {
@@ -510,6 +558,7 @@ impl StreamCraftApp {
                 while let Some(id) = q.claim_next().await {
                     let msg = match svc.run_job(id).await {
                         Ok(_) => "Download completed".to_string(),
+                        Err(e) if e == "paused" => "Paused".to_string(),
                         Err(e) => {
                             tracing::error!(error = %e, job_id = %id, "download failed");
                             format!("Failed: {e}")
@@ -582,6 +631,73 @@ impl StreamCraftApp {
         });
     }
 
+    fn drain_extras(&mut self, ctx: &egui::Context) {
+        use streamcraft_core::agent::via_app::{ViaAppRequest, ViaAppResponse};
+        for (title, ok) in self.notify_queue.drain(..) {
+            if ok {
+                extras::notify("Download finished", &title);
+            } else {
+                extras::notify("Download failed", &title);
+            }
+            if !ctx.input(|i| i.focused) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+        }
+        if let Ok(u) = self.update_rx.try_recv() {
+            self.update = Some(u);
+        }
+        while let Ok((req, reply)) = self.via_rx.try_recv() {
+            let is_open = matches!(req, ViaAppRequest::Open { .. });
+            match req {
+                ViaAppRequest::Open { url } | ViaAppRequest::Fetch { url } if url.starts_with("http") => {
+                    self.tab = NavTab::Browse;
+                    self.url_input = url.clone();
+                    self.navigate();
+                    if is_open {
+                        let _ = reply.send(ViaAppResponse::Opened { url });
+                    } else {
+                        self.via_fetch = Some((reply, None));
+                    }
+                }
+                _ => {
+                    let _ = reply.send(ViaAppResponse::Pong);
+                }
+            }
+        }
+        // Fetch: 1.5 s after the load finished (let scripts settle), grab the HTML.
+        let ready = matches!(&self.via_fetch, Some((tx, Some(t))) if !tx.is_closed()
+            && t.elapsed() >= std::time::Duration::from_millis(1500));
+        if matches!(&self.via_fetch, Some((tx, _)) if tx.is_closed()) {
+            self.via_fetch = None;
+        }
+        if ready {
+            let (reply, _) = self.via_fetch.take().expect("checked");
+            let reply = std::sync::Mutex::new(Some(reply));
+            let fallback = self.current_page_url();
+            let js = "({html: document.documentElement.outerHTML, title: document.title, url: location.href})";
+            let sent = self.browser.as_ref().map(|b| {
+                b.eval_json(js, move |json| {
+                    let resp = match serde_json::from_str::<serde_json::Value>(&json) {
+                        Ok(v) => ViaAppResponse::Html {
+                            url: v["url"].as_str().unwrap_or(&fallback).to_string(),
+                            html: v["html"].as_str().unwrap_or("").to_string(),
+                            title: v["title"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+                        },
+                        Err(e) => ViaAppResponse::Error { message: format!("page capture: {e}") },
+                    };
+                    if let Some(tx) = reply.lock().ok().and_then(|mut g| g.take()) {
+                        let _ = tx.send(resp);
+                    }
+                })
+            });
+            if !matches!(sent, Some(Ok(()))) {
+                tracing::warn!("via-app fetch: webview eval failed");
+            }
+        }
+    }
+
     fn poll_jobs(&mut self) {
         let q = self.queue.clone();
         let tx = self.event_tx.clone();
@@ -589,6 +705,78 @@ impl StreamCraftApp {
             let jobs = q.list().await;
             let _ = tx.send(AppEvent::Jobs(jobs));
         });
+    }
+
+    fn run_batch(&mut self) {
+        let Some(sheet) = self.batch.as_mut() else { return };
+        let urls = streamcraft_core::agent::batch::parse(&sheet.text);
+        let part = streamcraft_core::agent::batch::partition(&urls);
+        let mut rows: Vec<(String, batch_sheet::LineStatus)> = part
+            .pages
+            .iter()
+            .map(|u| {
+                (
+                    u.to_string(),
+                    batch_sheet::LineStatus::Failed("page URL: open it in Browse".into()),
+                )
+            })
+            .collect();
+        rows.extend(
+            part.media
+                .iter()
+                .map(|u| (u.to_string(), batch_sheet::LineStatus::Pending)),
+        );
+        let n_pages = part.pages.len();
+        *sheet.lines.lock().unwrap() = rows;
+        for (i, url) in part.media.iter().enumerate() {
+            let idx = n_pages + i;
+            let (lines, raw) = (sheet.lines.clone(), url.to_string());
+            let (prefs, q, tx) = (self.prefs.clone(), self.queue.clone(), self.event_tx.clone());
+            let cookie = self.cookie_snapshot.cookie_header_for(url);
+            self.rt.spawn(async move {
+                let res = match detect::resolve_direct_url(&raw, prefs.drm_gate).await {
+                    Ok(media) => {
+                        let svc = DownloadService::with_queue(prefs, q);
+                        svc.enqueue_media(
+                            media,
+                            None,
+                            None,
+                            None,
+                            None,
+                            JobCredentials { cookie_header: cookie, referer: None },
+                        )
+                        .await
+                        .map(|_| ())
+                    }
+                    Err(e) => Err(e),
+                };
+                lines.lock().unwrap()[idx].1 = match res {
+                    Ok(()) => batch_sheet::LineStatus::Queued,
+                    Err(e) => batch_sheet::LineStatus::Failed(e),
+                };
+                let _ = tx.send(AppEvent::Pump);
+            });
+        }
+    }
+
+    fn handle_history_action(&mut self, action: history::HistoryAction) {
+        match action {
+            history::HistoryAction::None => {}
+            history::HistoryAction::Open(p) => {
+                let _ = open::that(&p);
+            }
+            history::HistoryAction::ShowInFolder(p) => {
+                if let Some(dir) = std::path::Path::new(&p).parent() {
+                    let _ = open::that(dir);
+                }
+            }
+            history::HistoryAction::Redownload(url) => {
+                // Same path as a URL typed in the bar: stream -> resolve, page -> browse.
+                self.url_input = url;
+                self.tab = NavTab::Browse;
+                self.navigate();
+            }
+        }
     }
 
     fn handle_queue_action(&mut self, action: queue::QueueAction) {
@@ -600,6 +788,13 @@ impl StreamCraftApp {
                     let _ = q.cancel(id).await;
                 });
                 self.status_line = format!("Cancelled {id}");
+            }
+            queue::QueueAction::Pause(id) => {
+                let q = self.queue.clone();
+                self.rt.spawn(async move {
+                    let _ = q.pause(id).await;
+                });
+                self.status_line = "Paused".into();
             }
             queue::QueueAction::Resume(id) => {
                 let q = self.queue.clone();
@@ -653,6 +848,7 @@ impl eframe::App for StreamCraftApp {
         self.drain_browser();
         self.drain_events();
         self.poll_jobs();
+        self.drain_extras(ctx);
         // Linux: WebKitGTK only runs when pump_gtk does, i.e. once per egui frame.
         // At the 200 ms idle cadence pages loaded and scrolled at 5 fps.
         let gtk_live = cfg!(any(
@@ -753,7 +949,28 @@ impl eframe::App for StreamCraftApp {
         let show_browser = self.tab == NavTab::Browse;
         let mut browser_rect = None;
         let mut queue_action = queue::QueueAction::None;
+        let mut history_action = history::HistoryAction::None;
         let mut bookmarks_action = bookmarks::BookmarksAction::None;
+
+        if let Some((ver, url)) = self.update.clone() {
+            let mut dismiss = false;
+            egui::Panel::top("update_banner")
+                .frame(egui::Frame::new().fill(theme::ACCENT_DIM).inner_margin(egui::Margin::symmetric(16, 8)))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("StreamCraft {ver} is available")).color(theme::TEXT));
+                        if theme::primary_button(ui, "View release").clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+                        }
+                        if ui.button("Dismiss").clicked() {
+                            dismiss = true;
+                        }
+                    });
+                });
+            if dismiss {
+                self.update = None;
+            }
+        }
 
         if !self.ffmpeg_ok {
             let mut install = false;
@@ -804,7 +1021,20 @@ impl eframe::App for StreamCraftApp {
                     );
                 }
                 NavTab::Queue => {
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        if theme::ghost_button(ui, "Batch…").clicked() {
+                            self.batch = Some(batch_sheet::BatchSheet::default());
+                        }
+                    });
                     queue_action = queue::show(ui, &self.jobs_cache);
+                }
+                NavTab::History => {
+                    if self.prev_tab != NavTab::History {
+                        self.history = DownloadHistoryStore::load();
+                    }
+                    history_action = history::show(ui, &mut self.history, &mut self.history_ui);
                 }
                 NavTab::Settings => {
                     settings::show(
@@ -821,6 +1051,7 @@ impl eframe::App for StreamCraftApp {
             self.open_bookmark_url(url);
         }
         self.handle_queue_action(queue_action);
+        self.handle_history_action(history_action);
         self.prev_tab = self.tab;
 
         if let Some(rect) = browser_rect {
@@ -853,6 +1084,14 @@ impl eframe::App for StreamCraftApp {
                     self.start_download_from_sheet();
                 }
                 download_sheet::SheetAction::None => {}
+            }
+        }
+
+        if let Some(sheet) = self.batch.as_mut() {
+            match batch_sheet::show(ui, sheet) {
+                batch_sheet::BatchAction::Close => self.batch = None,
+                batch_sheet::BatchAction::Run => self.run_batch(),
+                batch_sheet::BatchAction::None => {}
             }
         }
 

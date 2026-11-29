@@ -191,6 +191,17 @@ La relance manuelle reste disponible ; elle ne doit plus être le chemin nominal
 
 ---
 
+### D023 — Gate DRM + plugins déclaratifs (Phase 9 / Phase 7 Rust)
+
+- Gate DRM **toujours active**, non désactivable (`prefs.drm_gate` conservé pour compat JSON, ignoré). Détection unique : `media/protection.rs` (HLS `EXT-X-KEY`/`SESSION-KEY` METHOD≠NONE sur master + media playlist, DASH `ContentProtection`/cenc/mp4protection). GUI : carte Detected sans bouton Download ; CLI : exit 7 (`drm`). Aucun code de déchiffrement.
+- Plugins = fichiers TOML/JSON déclaratifs dans `<data_dir>/StreamCraft/plugins/` (règles pattern → hls/dash/progressive/ignore), **aucun code tiers exécuté**. `media/plugins.rs`, manager global chargé une fois (exception singleton, hook dans `MediaDetector::classify` / `MediaURLHeuristics::looks_like_media`). Doc : `docs/plugins.md`.
+
+### D024 — File persistante, via-app GUI, update check
+
+- File GUI persistée dans `jobs.sqlite` (blob JSON du job, **cookie_header inclus** pour pouvoir reprendre un flux authentifié). Au redémarrage, les jobs non terminés reviennent en `Paused` (pas de réseau sans clic). Completed/Cancelled retirés du store.
+- La GUI écoute `--via-app` sur 127.0.0.1 uniquement (port occupé = log, pas d'erreur). `Fetch` d'une URL média = mise en file, pas de HTML (timeout côté CLI).
+- Check de version : GET GitHub releases/latest une fois par lancement, User-Agent `StreamCraft/<version>`, bannière dismissible ; notifications via `notify-rust`.
+
 ## Ouvert / à trancher
 
 - [x] Licence → **MIT** (2026-10-17)

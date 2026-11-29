@@ -7,6 +7,7 @@ use crate::theme::{self, ACCENT, BAD, MUTED, OK, TEXT};
 pub enum QueueAction {
     None,
     Cancel(Uuid),
+    Pause(Uuid),
     Resume(Uuid),
     Assemble(Uuid),
     Remove(Uuid),
@@ -45,7 +46,7 @@ pub fn show(ui: &mut egui::Ui, jobs: &[DownloadJob]) -> QueueAction {
                     let state_color = match j.state {
                         DownloadState::Completed => OK,
                         DownloadState::Failed => BAD,
-                        DownloadState::Cancelled => MUTED,
+                        DownloadState::Cancelled | DownloadState::Paused => MUTED,
                         _ => ACCENT,
                     };
                     ui.horizontal(|ui| {
@@ -77,6 +78,9 @@ pub fn show(ui: &mut egui::Ui, jobs: &[DownloadJob]) -> QueueAction {
                             .desired_width(ui.available_width())
                             .show_percentage(),
                     );
+                    if j.state == DownloadState::Downloading && j.speed_bps > 0.0 {
+                        ui.label(RichText::new(speed_eta_label(j)).color(MUTED).size(11.0));
+                    }
                     if let Some(err) = &j.error_message {
                         ui.add(egui::Label::new(RichText::new(err).color(BAD).size(11.0)).wrap());
                     }
@@ -95,8 +99,24 @@ pub fn show(ui: &mut egui::Ui, jobs: &[DownloadJob]) -> QueueAction {
                         DownloadState::Queued
                         | DownloadState::Downloading
                         | DownloadState::Assembling => {
+                            if j.state != DownloadState::Assembling
+                                && theme::ghost_button(ui, "Pause").clicked()
+                            {
+                                action = QueueAction::Pause(j.id);
+                            }
                             if theme::ghost_button(ui, "Cancel").clicked() {
                                 action = QueueAction::Cancel(j.id);
+                            }
+                        }
+                        DownloadState::Paused => {
+                            if theme::ghost_button(ui, "Resume").clicked() {
+                                action = QueueAction::Resume(j.id);
+                            }
+                            if theme::ghost_button(ui, "Cancel").clicked() {
+                                action = QueueAction::Cancel(j.id);
+                            }
+                            if theme::ghost_button(ui, "Remove").clicked() {
+                                action = QueueAction::Remove(j.id);
                             }
                         }
                         DownloadState::Failed | DownloadState::Cancelled => {
@@ -133,3 +153,32 @@ pub fn show(ui: &mut egui::Ui, jobs: &[DownloadJob]) -> QueueAction {
     action
 }
 
+
+/// "3.2 MB/s · 1 min 20 s left" (ETA omitted when unknown).
+fn speed_eta_label(j: &DownloadJob) -> String {
+    let speed = format!("{:.1} MB/s", j.speed_bps / 1_000_000.0);
+    match j.eta_secs {
+        Some(s) => format!("{speed} · {} left", fmt_eta(s)),
+        None => speed,
+    }
+}
+
+fn fmt_eta(s: u64) -> String {
+    match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => format!("{} min {} s", s / 60, s % 60),
+        _ => format!("{} h {} min", s / 3600, (s % 3600) / 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_eta;
+
+    #[test]
+    fn eta_formatting() {
+        assert_eq!(fmt_eta(5), "5 s");
+        assert_eq!(fmt_eta(80), "1 min 20 s");
+        assert_eq!(fmt_eta(3700), "1 h 1 min");
+    }
+}

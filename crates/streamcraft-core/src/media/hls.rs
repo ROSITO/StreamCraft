@@ -308,7 +308,7 @@ mod tests {
 
     fn fixture(rel: &str) -> String {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../fixtures");
+        path.push("../../Fixtures");
         path.push(rel);
         fs::read_to_string(path).expect("fixture")
     }

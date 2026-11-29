@@ -180,7 +180,7 @@ Saison directe (sans digest) :
 
 - **Ne pas demander l’URL** si un nom de série suffit : `season` résout via favoris / recherche sur les hubs bookmarqués.
 - **Ne pas** mettre la phrase NL dans `--title` (`--title 'Telecharge la saison de…'` casse le matching). Extraire `show` + `season`.
-- **Ne pas** `fetch` la homepage d’un hub pour « lister le catalogue » → timeout (exit 7). Utiliser `flix` ou `season <nom>`.
+- **Ne pas** `fetch` la homepage d’un hub pour « lister le catalogue » → timeout (aucun média, exit ≠ 0). Utiliser `flix` ou `season <nom>`.
 - **Ne pas** auto-télécharger tout un digest sans choix utilisateur (sauf consigne explicite).
 - Premier run Flix : `flix bootstrap` (ou laisser le bootstrap auto du premier `digest` → `count: 0`).
 - Cookies / referer : seulement si l’utilisateur a déjà une session ; pas de bypass login / DRM / captcha.
@@ -250,7 +250,7 @@ streamcraft flix pick <n|n,m> [--enqueue] [--json]
 **Liens RSS :** host réécrit vers celui du favori bookmarqué (miroir → hub).  
 **Hubs sans RSS** → warning **stderr**, skip ; exit 0 si au moins un hub OK.  
 **État :** `~/Library/Application Support/StreamCraft/flix_seen.json` + `flix_last_digest.json`.  
-**Piège :** ne pas `fetch` la homepage d’un hub pour lister un catalogue → timeout média (exit 7).
+**Piège :** ne pas `fetch` la homepage d’un hub pour lister un catalogue → timeout média (aucun média, exit ≠ 0).
 
 #### JSON Flix (`--json`) — un objet stdout (pas JSON Lines)
 
@@ -376,11 +376,12 @@ Parser ligne par ligne ; ignorer les lignes non-JSON (ne devrait pas arriver en 
 |------|-----------|---------------|---------|
 | 0 | success | OK | — |
 | 2 | usage | Args invalides | Non — corriger la commande |
-| 3 | network | Réseau / générique | Oui (backoff) si transitoire |
-| 4 | assemble | Échec FFmpeg | Rare — vérifier Helpers/ffmpeg |
-| 5 | notFound | `jobId` inconnu | Non |
+| 3 | notFound | `jobId` inconnu | Non |
+| 4 | network | Réseau / générique | Oui (backoff) si transitoire |
+| 5 | ffmpeg | FFmpeg introuvable / échec assemble | Rare — `streamcraft doctor --install-ffmpeg` |
 | 6 | cancelled | Annulé | — |
-| 7 | detectTimeout | `fetch` : aucun média avant timeout | Oui — ↑ `--timeout`, vérifier URL page / lecture auto |
+| 7 | drm | Flux protégé (DRM) refusé — jamais téléchargé ni déchiffré | **Non** — flux non protégés uniquement |
+| 10 | internal | Erreur interne | Non |
 
 `download` / `fetch --auto-download` sont **synchrones** : le process ne se termine qu’à l’état terminal (completed / failed / cancelled). Pas besoin de `wait` dans ce cas.
 
@@ -463,7 +464,7 @@ Ne pas mélanger CLI et GUI sans `--shared-db`.
 ```bash
 "$CLI" fetch "$PAGE_URL" --detect-only --json --timeout 60
 # exit 0 → une ou plusieurs lignes event=detected (url, kind, title)
-# exit 7 → rien trouvé
+# exit ≠ 0 → rien trouvé
 ```
 
 ### C — Page → download auto
@@ -527,7 +528,7 @@ else if intent is whole season:
     # or: season SHOW_NAME --auto-download --json --season N
 else:
     run fetch --detect-only --json --timeout 60
-    if exit == 7: retry with larger timeout or ask user
+    if exit == 7: protected (DRM) stream - refused, do not retry
     pick first (or best) detected.url
     run download detected.url --json --referer page --title (flags.title or detected.title)
 parse stdout (JSON Lines for download/fetch/season ; single object for flix)

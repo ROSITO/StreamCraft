@@ -123,6 +123,8 @@ pub enum BrowserMessage {
         page: Option<String>,
     },
     Error(String),
+    /// Top-level page finished loading (via-app Fetch trigger).
+    Loaded,
 }
 
 pub struct EmbeddedBrowser {
@@ -235,10 +237,13 @@ impl EmbeddedBrowser {
                 }
                 true
             })
-            .with_on_page_load_handler(move |_event, url| {
+            .with_on_page_load_handler(move |event, url| {
                 // Skip about:blank & co: the URL bar now mirrors these messages.
                 if url.starts_with("http://") || url.starts_with("https://") {
                     let _ = tx_load.send(BrowserMessage::PageUrl(url));
+                    if matches!(event, wry::PageLoadEvent::Finished) {
+                        let _ = tx_load.send(BrowserMessage::Loaded);
+                    }
                 }
             })
             .with_bounds(egui_to_wry_rect(bounds));
@@ -329,6 +334,13 @@ impl EmbeddedBrowser {
         self.webview
             .load_url(url)
             .map_err(|e| anyhow::anyhow!("load: {e}"))
+    }
+
+    /// Evaluate JS and hand the JSON-serialised result to `cb`.
+    pub fn eval_json(&self, js: &str, cb: impl Fn(String) + Send + 'static) -> anyhow::Result<()> {
+        self.webview
+            .evaluate_script_with_callback(js, cb)
+            .map_err(|e| anyhow::anyhow!("eval: {e}"))
     }
 
     /// Page history (wry has no back/forward API).

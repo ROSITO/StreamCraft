@@ -53,9 +53,10 @@ impl DASHParser {
             return Err(DASHParserError::EmptyDocument);
         }
 
-        let has_content_protection = trimmed.contains("ContentProtection")
-            || trimmed.contains("cenc:default_KID")
-            || trimmed.to_lowercase().contains("urn:mpeg:cenc");
+        let has_content_protection = matches!(
+            super::protection::dash_protection(trimmed),
+            super::models::MediaProtection::Drm { .. }
+        );
 
         let period_duration = extract_attr(trimmed, "mediaPresentationDuration")
             .or_else(|| {
@@ -467,7 +468,7 @@ mod tests {
 
     fn fixture(rel: &str) -> String {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../fixtures");
+        path.push("../../Fixtures");
         path.push(rel);
         fs::read_to_string(path).unwrap()
     }

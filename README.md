@@ -26,6 +26,8 @@
 |--|--|
 | **Detect** | Capture the stream currently playing in the embedded browser (WK all-frames hooks on macOS) |
 | **Favorites** | ★ in the URL bar + **Favorites** / **Annuaire** — hubs for `flix` / `season` (same `bookmarks.json` as the CLI) |
+| **Scope** | **Unprotected (non-DRM) streams only.** Streams with HLS `EXT-X-KEY` / DASH `ContentProtection` are detected and refused; StreamCraft never decrypts or bypasses DRM |
+| **Plugins** | Declarative URL-hint plugins (TOML/JSON, no code execution) — see `docs/plugins.md` |
 | **Download** | Parallel segments, retries, resume, assemble from `.parts` |
 | **Audio / sync** | Multi-audio (FR preferred), Vidzy `gk=` unlock, optional subs |
 | **Export** | Film / Series naming under `~/Downloads/StreamCraft/` |

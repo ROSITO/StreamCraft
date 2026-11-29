@@ -19,6 +19,7 @@ use streamcraft_core::agent::via_app::{request as via_app_request, ViaAppRequest
 use streamcraft_core::download::service::{DownloadService, JobCredentials};
 use streamcraft_core::media::detector::MediaDetector;
 use streamcraft_core::media::hls::HLSParser;
+use streamcraft_core::media::protection;
 use streamcraft_core::media::models::{MediaClassification, MediaProtection, NetworkMediaCandidate};
 use streamcraft_core::store::bookmarks::BookmarkStore;
 use streamcraft_core::store::cli_jobs::{CliJobRecord, CliJobStore};
@@ -233,6 +234,26 @@ fn resolve_cookie(header: Option<String>, file: Option<&PathBuf>) -> Option<Stri
     }
 }
 
+fn emit_plugins_report() {
+    let pm = streamcraft_core::media::plugins::global();
+    let dir = streamcraft_core::media::plugins::plugins_dir();
+    AgentEvent::Log {
+        level: "info".into(),
+        message: format!("plugins_dir={} loaded={}", dir.display(), pm.plugins.len()),
+    }
+    .emit();
+    for pl in &pm.plugins {
+        AgentEvent::Log {
+            level: "info".into(),
+            message: format!("plugin={} rules={}", pl.name, pl.rule_count()),
+        }
+        .emit();
+    }
+    for (file, err) in &pm.errors {
+        AgentEvent::Log { level: "warn".into(), message: format!("plugin {file} skipped: {err}") }.emit();
+    }
+}
+
 async fn run(cli: Cli, opts: &SessionOpts) -> Result<ExitCode> {
     let mut prefs = AppPreferences::load();
     match cli.command {
@@ -263,9 +284,11 @@ async fn run(cli: Cli, opts: &SessionOpts) -> Result<ExitCode> {
                     message: format!("ffmpeg={} source={}", p.ffmpeg.display(), p.source),
                 }
                 .emit();
+                emit_plugins_report();
                 Ok(ExitCode::Ok)
             }
             Err(_) => {
+                emit_plugins_report();
                 AgentEvent::Failed {
                     job_id: None,
                     message: "ffmpeg not found — run `streamcraft doctor --install-ffmpeg`".into(),
@@ -1079,16 +1102,20 @@ async fn download_url(
                 .error_for_status()?
                 .text()
                 .await?;
-            if prefs.drm_gate && text.contains("#EXT-X-KEY") {
-                AgentEvent::Failed {
-                    job_id: None,
-                    message: "DRM detected (#EXT-X-KEY) — download refused".into(),
-                }
-                .emit();
-                return Ok(ExitCode::Drm);
-            }
             let playlist = HLSParser::parse(&text, &media_url)?;
-            MediaDetector::make_hls(&candidate, &playlist, title.clone())
+            let mut m = MediaDetector::make_hls(&candidate, &playlist, title.clone());
+            m.protection = protection::hls_protection(&text);
+            // Also check the chosen media playlist of a master.
+            if matches!(m.protection, MediaProtection::None) {
+                if let Some(best) = m.preferred_variant().cloned() {
+                    if let Ok(resp) = get(best.playlist_url.clone()).send().await {
+                        if let Ok(body) = resp.text().await {
+                            m.protection = protection::hls_protection(&body);
+                        }
+                    }
+                }
+            }
+            m
         }
         MediaClassification::Dash => {
             let text = get(media_url.clone())
@@ -1097,16 +1124,6 @@ async fn download_url(
                 .error_for_status()?
                 .text()
                 .await?;
-            if prefs.drm_gate
-                && (text.contains("ContentProtection") || text.to_lowercase().contains("cenc"))
-            {
-                AgentEvent::Failed {
-                    job_id: None,
-                    message: "DRM detected (ContentProtection) — download refused".into(),
-                }
-                .emit();
-                return Ok(ExitCode::Drm);
-            }
             let manifest = streamcraft_core::DASHParser::parse(&text, &media_url)?;
             let variants = manifest
                 .video_representations
@@ -1133,20 +1150,16 @@ async fn download_url(
                 vec![],
                 vec![],
                 title.clone(),
-                if prefs.drm_gate && manifest.has_content_protection {
-                    Some("ContentProtection".into())
-                } else {
-                    None
-                },
+                protection::drm_reason(&protection::dash_protection(&text)).map(str::to_string),
             )
         }
         _ => unreachable!(),
     };
 
-    if matches!(media.protection, MediaProtection::Drm { .. }) && prefs.drm_gate {
+    if let MediaProtection::Drm { reason } = &media.protection {
         AgentEvent::Failed {
             job_id: None,
-            message: "DRM refused".into(),
+            message: format!("{} [{reason}]", protection::REFUSAL_MESSAGE),
         }
         .emit();
         return Ok(ExitCode::Drm);

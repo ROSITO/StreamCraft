@@ -23,8 +23,22 @@ impl MediaURLHeuristics {
         "upstream.to",
     ];
 
+    /// Built-in heuristics + declarative plugin rules (`media::plugins`).
     pub fn looks_like_media(url: &Url, mime_type: Option<&str>) -> bool {
-        Self::looks_like_media_core(url, mime_type)
+        Self::looks_like_media_with(super::plugins::global(), url, mime_type)
+    }
+
+    pub fn looks_like_media_with(
+        plugins: &super::plugins::PluginManager,
+        url: &Url,
+        mime_type: Option<&str>,
+    ) -> bool {
+        use super::plugins::PluginHint;
+        match plugins.hint(url.as_str()) {
+            Some(PluginHint::Ignore) => false,
+            Some(PluginHint::Kind(_)) => true,
+            None => Self::looks_like_media_core(url, mime_type),
+        }
     }
 
     pub fn looks_like_embed_player(url: &Url) -> bool {

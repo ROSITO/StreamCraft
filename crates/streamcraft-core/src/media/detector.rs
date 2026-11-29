@@ -10,7 +10,28 @@ use super::models::{
 pub struct MediaDetector;
 
 impl MediaDetector {
+    /// Built-in classification, then declarative plugin hints for what it misses.
     pub fn classify(url: &url::Url, mime_type: Option<&str>) -> MediaClassification {
+        Self::classify_with(super::plugins::global(), url, mime_type)
+    }
+
+    pub fn classify_with(
+        plugins: &super::plugins::PluginManager,
+        url: &url::Url,
+        mime_type: Option<&str>,
+    ) -> MediaClassification {
+        use super::plugins::PluginHint;
+        let hint = plugins.hint(url.as_str());
+        if hint == Some(PluginHint::Ignore) {
+            return MediaClassification::Unknown;
+        }
+        match (Self::classify_builtin(url, mime_type), hint) {
+            (MediaClassification::Unknown, Some(PluginHint::Kind(k))) => k,
+            (c, _) => c,
+        }
+    }
+
+    fn classify_builtin(url: &url::Url, mime_type: Option<&str>) -> MediaClassification {
         let ext = url
             .path_segments()
             .and_then(|mut s| s.next_back())
@@ -281,7 +302,7 @@ mod tests {
 
     fn fixture(rel: &str) -> String {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../fixtures");
+        path.push("../../Fixtures");
         path.push(rel);
         fs::read_to_string(path).unwrap()
     }
@@ -314,5 +335,14 @@ mod tests {
         assert_eq!(media.preferred_variant().unwrap().bandwidth, Some(2_800_000));
         assert!(media.preferred_variant().unwrap().display_label().contains("1920"));
         assert_eq!(media.display_title(), "Demo");
+    }
+
+    #[test]
+    fn display_title_fallback_drops_extension() {
+        let url = Url::parse("https://cdn.example.com/video/short.m3u8").unwrap();
+        let candidate = NetworkMediaCandidate::new(url.clone(), "manual");
+        let playlist = HLSParser::parse(&fixture("hls/master.m3u8"), &url).unwrap();
+        let media = MediaDetector::make_hls(&candidate, &playlist, None);
+        assert_eq!(media.display_title(), "short");
     }
 }
